@@ -1,0 +1,9 @@
+node_modules/
+.freebuff/
+coverage/
+dist/
+out/
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
