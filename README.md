@@ -89,6 +89,24 @@ npm run check   # syntax check plus the tests
 npm run smoke   # hidden window, writes screenshots to the temp folder
 ```
 
+### Set up Freebuff on a new PC
+
+`setup-freebuff.ps1` installs the Freebuff terminal app, adds Git and Node.js LTS when they are missing, then opens the Freebuff sign-in. Use it on a new Windows PC.
+
+1. Copy this repository to the PC. A ZIP download is enough.
+2. Open PowerShell in the repository folder.
+3. Run:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-freebuff.ps1
+```
+
+Sign in once in the browser with your own Freebuff account. Freebuff keeps the session on that PC. The script does not save your password or token in the repository.
+
+`-SkipLogin` installs or updates Freebuff without the sign-in. `-DryRun` shows the steps and changes nothing.
+
+Freebuff Desktop is a separate download from [freebuff.com](https://freebuff.com). It uses the same account.
+
 ## First show
 
 1. Connect to the console.
@@ -241,4 +259,5 @@ src/dump.js          WING node dump parser
 src/store.js         JSON store and validation
 ui/                  Desktop UI (no framework, no build step)
 test/                Unit tests and a fake WING over UDP
+setup-freebuff.ps1   Freebuff install and sign-in for a new PC
 ```
