@@ -1,31 +1,31 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Install Freebuff on Windows and sign in with your own account.
+  Install Freebuff Desktop on Windows and open it for sign-in.
 
 .DESCRIPTION
-  Installs Git and Node.js LTS when they are missing, installs the Freebuff
-  command line app from npm, and starts the Freebuff sign-in.
-  Run the script again later to update Freebuff.
+  Downloads the official Freebuff Desktop installer, installs it for the
+  current user, and opens the app. If Freebuff is already installed, the
+  script opens it instead of downloading again.
 
-  The script does not store your password, sign-in link, or token. Freebuff
-  keeps the sign-in on this computer, not in this repository.
+  The first launch asks you to sign in. The script does not store your
+  password, sign-in link, or token in this repository.
 
-.PARAMETER SkipLogin
-  Install or update Freebuff but do not start the sign-in.
+.PARAMETER SkipLaunch
+  Install Freebuff but do not open it.
 
 .PARAMETER DryRun
-  Print the steps without installing anything.
+  Print the steps without downloading or installing anything.
 
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-freebuff.ps1
 
 .EXAMPLE
-  powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-freebuff.ps1 -SkipLogin
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-freebuff.ps1 -SkipLaunch
 #>
 [CmdletBinding()]
 param(
-  [switch]$SkipLogin,
+  [switch]$SkipLaunch,
   [switch]$DryRun
 )
 
@@ -47,198 +47,186 @@ function Write-Ok {
   Write-Host "   $Text" -ForegroundColor Green
 }
 
-function Update-SessionPath {
-  $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-  $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-  $env:Path = (@($machinePath, $userPath) | Where-Object { $_ }) -join ';'
-}
-
-function Add-UserPath {
-  param([string]$Folder)
-
-  if (-not $Folder -or -not (Test-Path $Folder)) { return }
-
-  $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-  $userParts = @($userPath -split ';' | Where-Object { $_ })
-
-  if ($userParts -notcontains $Folder) {
-    if ($DryRun) {
-      Write-Info "Would add $Folder to PATH for this user."
-    }
-    else {
-      [Environment]::SetEnvironmentVariable('Path', (@($userParts) + $Folder) -join ';', 'User')
-      Write-Info "Added $Folder to your user PATH."
-    }
+function Get-InstallerUrl {
+  $arch = $env:PROCESSOR_ARCHITECTURE
+  if ($arch -eq 'x86' -and $env:PROCESSOR_ARCHITEW6432) {
+    $arch = $env:PROCESSOR_ARCHITEW6432
   }
 
-  if (-not $DryRun -and (($env:Path -split ';') -notcontains $Folder)) {
-    $env:Path = "$env:Path;$Folder"
+  if ($arch -eq 'ARM64') {
+    return 'https://freebuff.com/api/desktop/download/windows-arm64'
   }
+  if ($arch -eq 'AMD64') {
+    return 'https://freebuff.com/api/desktop/download/windows'
+  }
+
+  throw "This script needs 64-bit Windows. Current architecture: $arch"
 }
 
-function Get-NodeInfo {
-  $nodeCommand = Get-Command node -ErrorAction SilentlyContinue
-  if (-not $nodeCommand) { return $null }
-
-  $rawVersion = (& node -v 2>$null)
-  if (-not $rawVersion) { return $null }
-
-  $text = "$rawVersion".Trim()
-  if ($text -notmatch 'v(\d+)') { return $null }
-
-  [pscustomobject]@{
-    Version = $text
-    Major   = [int]$Matches[1]
-  }
-}
-
-function Invoke-Step {
-  param(
-    [string]$Command,
-    [string[]]$Arguments
+function Find-Freebuff {
+  $paths = @(
+    (Join-Path $env:LOCALAPPDATA 'Programs\@codebufffreebuff-desktop\Freebuff.exe'),
+    (Join-Path $env:LOCALAPPDATA 'Programs\Freebuff\Freebuff.exe'),
+    (Join-Path $env:ProgramFiles 'Freebuff\Freebuff.exe')
   )
 
-  $line = "$Command $($Arguments -join ' ')"
-  if ($DryRun) {
-    Write-Info "Would run: $line"
+  foreach ($path in $paths) {
+    if (Test-Path $path) { return $path }
+  }
+
+  $uninstallRoots = @(
+    'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+  )
+  $entries = @()
+  foreach ($root in $uninstallRoots) {
+    $entries += Get-ItemProperty $root -ErrorAction SilentlyContinue
+  }
+
+  $entry = $entries | Where-Object { $_.DisplayName -like 'Freebuff*' } | Select-Object -First 1
+  if ($entry -and $entry.DisplayIcon) {
+    $icon = "$($entry.DisplayIcon)" -replace ',\d+$', ''
+    $icon = $icon.Trim('"')
+    if (Test-Path $icon) { return $icon }
+  }
+
+  return $null
+}
+
+function Save-Installer {
+  param(
+    [string]$Url,
+    [string]$Path
+  )
+
+  $curl = if ($env:SystemRoot) { Join-Path $env:SystemRoot 'System32\curl.exe' } else { $null }
+  if ($curl -and (Test-Path $curl)) {
+    & $curl --location --fail --retry 2 --output $Path $Url
+    if ($LASTEXITCODE -ne 0) {
+      Remove-Item $Path -Force -ErrorAction SilentlyContinue
+      throw 'The download failed. Check the internet connection and run the script again.'
+    }
     return
   }
 
-  & $Command @Arguments
-  if ($LASTEXITCODE -ne 0) {
-    throw "The command failed (exit code $LASTEXITCODE): $line"
+  $oldProgress = $ProgressPreference
+  $ProgressPreference = 'Continue'
+  try {
+    Invoke-WebRequest -Uri $Url -OutFile $Path -UseBasicParsing
   }
-}
-
-function Install-WingetPackage {
-  param(
-    [string]$Id,
-    [string]$Name
-  )
-
-  $winget = Get-Command winget -ErrorAction SilentlyContinue
-  if (-not $winget) {
-    throw "$Name is missing. Install it from its own website, then run this script again. The Windows package manager (winget) is not available to install it."
+  finally {
+    $ProgressPreference = $oldProgress
   }
-
-  Write-Info "Installing $Name with winget. Windows may ask for permission."
-  Invoke-Step -Command 'winget' -Arguments @(
-    'install', '--id', $Id, '--exact', '--silent',
-    '--accept-package-agreements', '--accept-source-agreements'
-  )
-  Update-SessionPath
 }
 
 try {
   Write-Host ''
-  Write-Host 'Freebuff setup for Windows' -ForegroundColor White
-  Write-Info 'This installs Freebuff and signs you in. It does not store your login in the repository.'
+  Write-Host 'Freebuff Desktop setup for Windows' -ForegroundColor White
+  Write-Info 'This installs the Freebuff app and opens it for your sign-in.'
+  Write-Info 'It does not store your login in the repository.'
   if ($DryRun) {
-    Write-Info 'Dry run: nothing will be installed or changed.'
+    Write-Info 'Dry run: nothing will be downloaded or installed.'
   }
 
-  Write-Step 'Check Git'
-  if (Get-Command git -ErrorAction SilentlyContinue) {
-    Write-Ok 'Git is installed.'
-  }
-  else {
-    Install-WingetPackage -Id 'Git.Git' -Name 'Git'
-    if (-not $DryRun -and -not (Get-Command git -ErrorAction SilentlyContinue)) {
-      throw 'Git was installed but is not ready in this window. Close this window, open a new PowerShell window, and run the script again.'
-    }
-  }
+  Write-Step 'Find Freebuff'
+  $freebuff = Find-Freebuff
 
-  Write-Step 'Check Node.js'
-  $nodeInfo = Get-NodeInfo
-  if ($nodeInfo -and $nodeInfo.Major -ge 20) {
-    Write-Ok "Node.js $($nodeInfo.Version) is installed."
+  if ($freebuff) {
+    Write-Ok "Freebuff is already installed: $freebuff"
   }
   else {
-    if ($nodeInfo) {
-      Write-Info "Node.js $($nodeInfo.Version) is too old. This project needs Node.js 20 or newer."
+    $url = Get-InstallerUrl
+
+    Write-Step 'Download Freebuff'
+    Write-Info 'The download is about 313 MB. It can take a few minutes.'
+    Write-Info "Source: $url"
+
+    $downloadDir = Join-Path $env:TEMP 'freebuff-setup'
+    $installer = Join-Path $downloadDir 'Freebuff-Setup.exe'
+
+    if ($DryRun) {
+      Write-Info "Would save the installer to: $installer"
     }
     else {
-      Write-Info 'Node.js is missing or broken. This project needs Node.js 20 or newer.'
-    }
-    Install-WingetPackage -Id 'OpenJS.NodeJS.LTS' -Name 'Node.js LTS'
-    if (-not $DryRun) {
-      $nodeInfo = Get-NodeInfo
-      if (-not $nodeInfo -or $nodeInfo.Major -lt 20) {
-        throw 'Node.js 20 or newer is not active in this window. Close this window, open a new PowerShell window, and run the script again.'
+      New-Item -ItemType Directory -Force -Path $downloadDir | Out-Null
+      Remove-Item $installer -Force -ErrorAction SilentlyContinue
+
+      Save-Installer -Url $url -Path $installer
+
+      if (-not (Test-Path $installer)) {
+        throw 'The download did not finish. Check the internet connection and run the script again.'
       }
-      Write-Ok "Node.js $($nodeInfo.Version) is installed."
+
+      $stream = [System.IO.File]::OpenRead($installer)
+      try {
+        $isWindowsProgram = ($stream.ReadByte() -eq 0x4D -and $stream.ReadByte() -eq 0x5A)
+      }
+      finally {
+        $stream.Dispose()
+      }
+      if (-not $isWindowsProgram) {
+        throw "The download is not a Windows installer. Delete $installer and run the script again."
+      }
+
+      $sizeMb = [math]::Round((Get-Item $installer).Length / 1MB)
+      Write-Ok "Downloaded $sizeMb MB."
+    }
+
+    Write-Step 'Install Freebuff'
+    if ($DryRun) {
+      Write-Info "Would run: $installer /currentuser /S"
+    }
+    else {
+      Write-Info 'Windows may ask for permission. The app installs for this user.'
+      $process = Start-Process -FilePath $installer -ArgumentList '/currentuser /S' -Wait -PassThru
+      if ($process.ExitCode -ne 0) {
+        throw "The installer stopped with code $($process.ExitCode). It is kept at $installer. Run it by hand if Windows blocked the silent install."
+      }
+
+      $freebuff = Find-Freebuff
+      if (-not $freebuff) {
+        for ($i = 0; $i -lt 30 -and -not $freebuff; $i++) {
+          Start-Sleep -Seconds 2
+          $freebuff = Find-Freebuff
+        }
+      }
+      if (-not $freebuff) {
+        throw "Freebuff was installed, but Freebuff.exe was not found. The installer is kept at $installer."
+      }
+
+      Write-Ok "Freebuff is installed: $freebuff"
+      Remove-Item $installer -Force -ErrorAction SilentlyContinue
     }
   }
 
-  Write-Step 'Install Freebuff'
-  if (-not $DryRun -and -not (Get-Command npm -ErrorAction SilentlyContinue)) {
-    throw 'npm is missing. Install Node.js LTS from https://nodejs.org, then run this script again.'
-  }
-  Invoke-Step -Command 'npm' -Arguments @('install', '--global', 'freebuff@latest')
-
-  $npmPrefix = ''
-  if (Get-Command npm -ErrorAction SilentlyContinue) {
-    $prefixOutput = (& npm prefix --global 2>$null)
-    if ($LASTEXITCODE -eq 0) {
-      $npmPrefix = "$prefixOutput".Trim()
-    }
-  }
-  if ($npmPrefix) {
-    Add-UserPath -Folder $npmPrefix
+  Write-Step 'Open Freebuff'
+  if ($SkipLaunch) {
+    Write-Info 'Skipped. Open Freebuff from the Start menu when you are ready.'
   }
   elseif ($DryRun) {
-    Write-Info 'Would add the npm global folder to PATH for this user.'
-  }
-
-  Write-Step 'Check Freebuff'
-  if ($DryRun) {
-    Write-Info 'Would run: freebuff --version'
-    $freebuffExe = 'freebuff'
-  }
-  else {
-    $freebuff = Get-Command freebuff -ErrorAction SilentlyContinue
-    if (-not $freebuff) {
-      Update-SessionPath
-      $freebuff = Get-Command freebuff -ErrorAction SilentlyContinue
+    if ($freebuff) {
+      Write-Info "Would open: $freebuff"
     }
-    if (-not $freebuff -and $npmPrefix) {
-      $candidate = Join-Path $npmPrefix 'freebuff.cmd'
-      if (Test-Path $candidate) {
-        $freebuff = Get-Item $candidate
-      }
+    else {
+      Write-Info 'Would open Freebuff after the install.'
     }
-    if (-not $freebuff) {
-      throw 'Freebuff was installed, but the freebuff command is not on PATH. Close this window, open a new PowerShell window, and run: freebuff login'
-    }
-
-    $freebuffExe = $freebuff.Source
-    if (-not $freebuffExe) {
-      $freebuffExe = $freebuff.FullName
-    }
-
-    & $freebuffExe --version
-    if ($LASTEXITCODE -ne 0) {
-      throw 'Freebuff is installed but did not start. Run: freebuff doctor'
-    }
-    Write-Ok 'Freebuff is installed.'
-  }
-
-  Write-Step 'Sign in'
-  if ($SkipLogin) {
-    Write-Info 'Sign-in skipped. Run "freebuff login" when you want to sign in.'
   }
   else {
-    Write-Info 'Freebuff opens the sign-in in your browser, or prints a link to open.'
-    Write-Info 'Sign in with your own Freebuff account.'
-    Write-Info 'The sign-in is saved by Freebuff on this computer, not in this repository.'
-    Invoke-Step -Command $freebuffExe -Arguments @('login')
-    Write-Ok 'You are signed in.'
+    Start-Process -FilePath $freebuff
+    Start-Sleep -Seconds 3
+    if (Get-Process -Name 'Freebuff' -ErrorAction SilentlyContinue) {
+      Write-Ok 'Freebuff is open.'
+      Write-Info 'Sign in with your own Freebuff account on the first screen.'
+      Write-Info 'Freebuff keeps the session on this PC, not in this repository.'
+    }
+    else {
+      Write-Info 'Freebuff was started, but it is not running now. Open it from the Start menu and check for an error.'
+    }
   }
 
   Write-Host ''
   Write-Host 'Setup is complete.' -ForegroundColor Green
-  Write-Info 'Start Freebuff in a project folder with: freebuff'
-  Write-Info 'Freebuff Desktop uses the same account. Download it from https://freebuff.com'
 }
 catch {
   Write-Host ''

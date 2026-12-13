@@ -89,9 +89,9 @@ npm run check   # syntax check plus the tests
 npm run smoke   # hidden window, writes screenshots to the temp folder
 ```
 
-### Set up Freebuff on a new PC
+### Set up Freebuff Desktop on a new PC
 
-`setup-freebuff.ps1` installs the Freebuff terminal app, adds Git and Node.js LTS when they are missing, then opens the Freebuff sign-in. Use it on a new Windows PC.
+`setup-freebuff.ps1` downloads the official Freebuff Desktop app for Windows, installs it for the current user, and opens it. Use it on a new Windows 10 or 11 PC.
 
 1. Copy this repository to the PC. A ZIP download is enough.
 2. Open PowerShell in the repository folder.
@@ -101,11 +101,11 @@ npm run smoke   # hidden window, writes screenshots to the temp folder
 powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-freebuff.ps1
 ```
 
-Sign in once in the browser with your own Freebuff account. Freebuff keeps the session on that PC. The script does not save your password or token in the repository.
+The first screen asks you to sign in. Sign in once with your own Freebuff account. Freebuff keeps the session on that PC. The script does not save your password or token in the repository.
 
-`-SkipLogin` installs or updates Freebuff without the sign-in. `-DryRun` shows the steps and changes nothing.
+If Windows shows a SmartScreen warning, click **More info**, then **Run anyway**. The installer is not code-signed yet. If the download fails, get the app from [freebuff.com](https://freebuff.com).
 
-Freebuff Desktop is a separate download from [freebuff.com](https://freebuff.com). It uses the same account.
+`-SkipLaunch` installs the app without opening it. `-DryRun` shows the steps and downloads nothing.
 
 ## First show
 
@@ -259,5 +259,5 @@ src/dump.js          WING node dump parser
 src/store.js         JSON store and validation
 ui/                  Desktop UI (no framework, no build step)
 test/                Unit tests and a fake WING over UDP
-setup-freebuff.ps1   Freebuff install and sign-in for a new PC
+setup-freebuff.ps1   Freebuff Desktop install for a new PC
 ```
